@@ -1,0 +1,8 @@
+node_modules/
+dist/
+public/engine/
+public/icons/
+test-results/
+playwright-report/
+.vercel/
+*.local
