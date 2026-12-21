@@ -6,3 +6,5 @@ test-results/
 playwright-report/
 .vercel/
 *.local
+public/LICENSE.txt
+public/THIRD_PARTY_NOTICES.md

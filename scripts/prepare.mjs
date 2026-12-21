@@ -6,6 +6,8 @@ for(const [pkg,variant] of [['core','st'],['core-mt','mt']]){
   for(const file of ['ffmpeg-core.js','ffmpeg-core.wasm',...(variant==='mt'?['ffmpeg-core.worker.js']:[])])await copyFile('node_modules/@ffmpeg/'+pkg+'/dist/esm/'+file,dst+'/'+file);
 }
 await mkdir('public/icons',{recursive:true});
+await copyFile('LICENSE','public/LICENSE.txt');
+await copyFile('THIRD_PARTY_NOTICES.md','public/THIRD_PARTY_NOTICES.md');
 function crc32(b){let c=-1;for(const x of b){c^=x;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0)}return (c^-1)>>>0}
 function chunk(type,data){const n=Buffer.alloc(4),c=Buffer.alloc(4),payload=Buffer.concat([Buffer.from(type),data]);n.writeUInt32BE(data.length);c.writeUInt32BE(crc32(payload));return Buffer.concat([n,payload,c])}
 for(const s of [192,512]){
