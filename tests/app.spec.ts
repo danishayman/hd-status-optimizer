@@ -117,3 +117,49 @@ test('native fallback honors EXIF when worker cannot start',async({page})=>{
  await page.getByRole('button',{name:'Optimize photos',exact:true}).click();
  await expect(page.getByText('200 × 300 · JPEG')).toBeVisible();
 });
+test('recover actual JPEG pixels when both native drawing paths fail',async({page})=>{
+ await page.addInitScript(()=>{
+  const RealWorker=window.Worker;
+  class FailingNativeWorker {
+    onmessage:((event:{data:{error:string}})=>void)|null=null;
+    constructor(url:URL,options:WorkerOptions){if(String(url).includes('jpeg-software.worker'))return new RealWorker(url,options) as unknown as FailingNativeWorker}
+    postMessage(){queueMicrotask(()=>this.onmessage?.({data:{error:'Native decode failed'}}))}
+    terminate(){}
+  }
+  Object.defineProperty(window,'Worker',{value:FailingNativeWorker});
+  // Simulate the affected phone's silent drawImage failure.
+  Object.defineProperty(CanvasRenderingContext2D.prototype,'drawImage',{value:()=>{}});
+ });
+ await page.goto('/');
+ const b64=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=1200;c.height=800;const ctx=c.getContext('2d')!;ctx.fillStyle='#cc2222';ctx.fillRect(0,0,600,800);ctx.fillStyle='#2277cc';ctx.fillRect(600,0,600,800);return c.toDataURL('image/jpeg',.95).split(',')[1]});
+ const jpeg=Buffer.from(b64,'base64');
+ const exif=Buffer.from('ffe1002245786966000049492a0008000000010012010300010000000600000000000000','hex');
+ const oriented=Buffer.concat([jpeg.subarray(0,2),exif,jpeg.subarray(2)]);
+ await page.getByLabel('Select media files').setInputFiles({name:'camera.jpg',mimeType:'image/jpeg',buffer:oriented});
+ await page.getByText('Maximum quality',{exact:true}).click();
+ await page.getByRole('button',{name:'Optimize photos',exact:true}).click();
+ await expect(page.getByText('800 × 1200 · JPEG')).toBeVisible({timeout:60000});
+ const output=await download(page);
+ const {decode}=await import('jpeg-js');const image=decode(output.data,{useTArray:true});
+ const top=(200*image.width+400)*4,bottom=(1000*image.width+400)*4;
+ expect(image.data[top]).toBeGreaterThan(170);expect(image.data[top+2]).toBeLessThan(80);
+ expect(image.data[bottom+2]).toBeGreaterThan(170);expect(image.data[bottom]).toBeLessThan(80);
+});
+test('tiny white JPEG returned by a faulty worker is not passed through',async({page})=>{
+ await page.addInitScript(()=>{
+  class BlankWorker {
+    onmessage:((event:{data:unknown})=>void)|null=null;
+    postMessage(){const c=document.createElement('canvas');c.width=1600;c.height=1200;const ctx=c.getContext('2d')!;ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);c.toBlob(blob=>this.onmessage?.({data:{blob,width:c.width,height:c.height}}),'image/jpeg',.98)}
+    terminate(){}
+  }
+  Object.defineProperty(window,'Worker',{value:BlankWorker});
+ });
+ await page.goto('/');
+ const b64=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=1600;c.height=1200;const ctx=c.getContext('2d')!;ctx.fillStyle='#2277cc';ctx.fillRect(0,0,c.width,c.height);return c.toDataURL('image/jpeg',.95).split(',')[1]});
+ await page.getByLabel('Select media files').setInputFiles({name:'camera.jpg',mimeType:'image/jpeg',buffer:Buffer.from(b64,'base64')});
+ await page.getByText('Maximum quality',{exact:true}).click();
+ await page.getByRole('button',{name:'Optimize photos',exact:true}).click();
+ await expect(page.getByText('1600 × 1200 · JPEG')).toBeVisible({timeout:60000});
+ const output=await download(page);const {decode}=await import('jpeg-js');const image=decode(output.data,{useTArray:true});
+ expect(image.data[0]).toBeLessThan(80);expect(image.data[2]).toBeGreaterThan(170);
+});

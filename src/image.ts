@@ -1,4 +1,5 @@
 import { fit, outputName, presets, type Quality, type Result } from './settings';
+import {hasVisiblePixels,isJpegBytes,suspiciousJpegPixels} from './image-check';
 type Encoded = {blob:Blob;width:number;height:number};
 type WorkerReply = Encoded | {error:string;code?:'too-large'};
 const abortError=()=>new DOMException('Processing cancelled','AbortError');
@@ -21,7 +22,7 @@ function loadImage(url:string,signal:AbortSignal):Promise<HTMLImageElement>{
   });
 }
 
-async function mainCanvas(file:File,edge:number,quality:number,signal:AbortSignal):Promise<Encoded>{
+async function mainCanvas(file:File,edge:number,quality:number,signal:AbortSignal,jpeg:boolean):Promise<Encoded>{
   checkAbort(signal);
   const url=URL.createObjectURL(file);
   let canvas:HTMLCanvasElement|undefined;
@@ -31,8 +32,11 @@ async function mainCanvas(file:File,edge:number,quality:number,signal:AbortSigna
     if(image.naturalWidth*image.naturalHeight>100_000_000)throw new ImageTooLargeError('This image is too large for browser memory. Try a smaller copy.');
     const {width,height}=fit(image.naturalWidth,image.naturalHeight,edge);
     canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
-    const ctx=canvas.getContext('2d',{alpha:false});if(!ctx)throw Error('Canvas is unavailable.');
-    ctx.fillStyle='#fff';ctx.fillRect(0,0,width,height);ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';ctx.drawImage(image,0,0,width,height);
+    const ctx=canvas.getContext('2d',{alpha:true,willReadFrequently:true});if(!ctx)throw Error('Canvas is unavailable.');
+    ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';ctx.drawImage(image,0,0,width,height);
+    const pixels=ctx.getImageData(0,0,width,height).data;
+    if(!hasVisiblePixels(pixels)||(jpeg&&suspiciousJpegPixels(pixels,width,height)))throw Error('The rendered image is blank or incomplete.');
+    ctx.globalCompositeOperation='destination-over';ctx.fillStyle='#fff';ctx.fillRect(0,0,width,height);
     const blob=await new Promise<Blob>((resolve,reject)=>canvas!.toBlob(b=>b?resolve(b):reject(Error('JPEG encoding failed. Try a smaller quality preset.')),'image/jpeg',quality));
     checkAbort(signal);
     if(blob.type!=='image/jpeg')throw Error('JPEG encoding is unavailable.');
@@ -40,10 +44,10 @@ async function mainCanvas(file:File,edge:number,quality:number,signal:AbortSigna
   }finally{if(canvas)canvas.width=canvas.height=1;URL.revokeObjectURL(url)}
 }
 
-function workerCanvas(file:File,edge:number,quality:number,signal:AbortSignal):Promise<Encoded>{
+function workerCanvas(file:File,edge:number,quality:number,signal:AbortSignal,jpeg:boolean,software=false):Promise<Encoded>{
   return new Promise((resolve,reject)=>{
     checkAbort(signal);
-    const worker=new Worker(new URL('./image.worker.ts',import.meta.url),{type:'module'});
+    const worker=software?new Worker(new URL('./jpeg-software.worker.ts',import.meta.url),{type:'module'}):new Worker(new URL('./image.worker.ts',import.meta.url),{type:'module'});
     let settled=false;
     let timer:ReturnType<typeof setTimeout>|undefined;
     const finish=()=>{if(settled)return false;settled=true;clearTimeout(timer);worker.terminate();signal.removeEventListener('abort',cancel);return true};
@@ -57,28 +61,49 @@ function workerCanvas(file:File,edge:number,quality:number,signal:AbortSignal):P
     };
     worker.onerror=(event)=>{event.preventDefault();fail(Error('Image worker failed.'))};
     worker.onmessageerror=()=>fail(Error('Image worker could not read the source file.'));
-    timer=setTimeout(()=>fail(Error('Image worker timed out.')),45_000);
-    try{worker.postMessage({file,edge,quality})}catch{fail(Error('Image worker could not access the file.'))}
+    timer=setTimeout(()=>fail(Error('Image worker timed out.')),software?90_000:45_000);
+    try{worker.postMessage({file,edge,quality,jpeg})}catch{fail(Error('Image worker could not access the file.'))}
   });
+}
+
+async function verifyNative(result:Encoded,jpeg:boolean){
+  // A flat JPEG can be only a few KB even at camera resolution. Decode
+  // unusually tiny JPEG outputs in software to catch silent encoder failures.
+  if(jpeg&&result.blob.size<result.width*result.height*.025){
+    const {decodeJpeg}=await import('./jpeg-software');
+    const decoded=decodeJpeg(new Uint8Array(await result.blob.arrayBuffer()));
+    if(decoded.width!==result.width||decoded.height!==result.height||
+      suspiciousJpegPixels(decoded.data,decoded.width,decoded.height))throw Error('The encoded JPEG is blank or incomplete.');
+  }
+  return result;
 }
 
 export async function optimizeImage(file:File,quality:Quality,signal:AbortSignal,edgeOverride?:number):Promise<Result>{
   const p=presets[quality],edge=edgeOverride??p.edge;
-  let result:Encoded;
+  let result:Encoded|undefined, lastError:unknown;
   checkAbort(signal);
-  if(typeof Worker==='undefined'||typeof OffscreenCanvas==='undefined'||typeof createImageBitmap==='undefined'){
-    result=await mainCanvas(file,edge,p.jpeg,signal);
-  }else{
-    try{
-      result=await workerCanvas(file,edge,p.jpeg,signal);
-    }catch(error){
-      // API presence doesn't guarantee device support for a particular JPEG.
-      // Retry with the same native image path used for thumbnail previews.
+  const jpeg=await isJpegBytes(file);
+  checkAbort(signal);
+  if(typeof Worker!=='undefined'&&typeof OffscreenCanvas!=='undefined'&&typeof createImageBitmap!=='undefined'){
+    try{result=await verifyNative(await workerCanvas(file,edge,p.jpeg,signal,jpeg),jpeg)}
+    catch(error){checkAbort(signal);if(error instanceof ImageTooLargeError)throw error;lastError=error}
+  }
+  if(!result){
+    try{result=await verifyNative(await mainCanvas(file,edge,p.jpeg,signal,jpeg),jpeg)}
+    catch(error){checkAbort(signal);if(error instanceof ImageTooLargeError)throw error;lastError=error}
+  }
+  if(!result&&jpeg){
+    // Retry from the original bytes, not from a potentially blank canvas.
+    try{result=await workerCanvas(file,edge,p.jpeg,signal,true,true)}
+    catch(error){
       checkAbort(signal);
-      if(error instanceof ImageTooLargeError)throw error;
-      result=await mainCanvas(file,edge,p.jpeg,signal);
+      // Worker creation may itself be blocked by the browser. The independent
+      // CPU codec still works on the main thread, with a short UI pause.
+      try{const {softwareJpeg}=await import('./jpeg-software');result=await softwareJpeg(file,edge,p.jpeg)}
+      catch{throw Error('The JPEG could not be decoded completely. Try opening the original in Gallery and saving a fresh copy.')}
     }
   }
   checkAbort(signal);
+  if(!result)throw(lastError instanceof Error?lastError:Error('Image decoding failed.'));
   return {file:new File([result.blob],outputName(file.name,'jpg'),{type:'image/jpeg'}),width:result.width,height:result.height,originalBytes:file.size,originalName:file.name};
 }
