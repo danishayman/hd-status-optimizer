@@ -46,7 +46,7 @@ These are **quality-oriented starting points**, not guaranteed WhatsApp threshol
 
 - React + TypeScript + Vite + Tailwind with a responsive light/dark interface.
 - `src/settings.ts` defines presets, file names, scale math and FFmpeg arguments.
-- `src/image.worker.ts` uses createImageBitmap and OffscreenCanvas. On browsers without those APIs, `src/image.ts` uses HTML canvas; that fallback can temporarily occupy the main thread.
+- `src/image.worker.ts` uses createImageBitmap and OffscreenCanvas. When the worker APIs are unavailable or the worker cannot decode or encode a supported image, `src/image.ts` retries with the normal browser image loader and HTML canvas; that fallback can temporarily occupy the main thread. The decoded-image memory guard and cancellation still apply.
 - `src/video.ts` loads FFmpeg.wasm only on a video request. FFmpeg runs in a worker. When cross-origin isolation is available, the multithreaded core is attempted; load or processing failure triggers the single-threaded fallback. The engine is terminated after each item to release its virtual filesystem/heap.
 - WebCodecs support can be checked in the UI using VideoEncoder.isConfigSupported. It is not a reliable hardware guarantee and is not yet an encoding path: demuxing, decoded-frame scheduling, audio, MP4 muxing and handling diverse input codecs require more work. FFmpeg.wasm is the working encoder.
 - The batch queue runs sequentially. Cancel terminates the active worker and retains already-finished results. Preview object URLs are revoked when removed.

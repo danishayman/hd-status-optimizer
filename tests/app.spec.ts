@@ -89,3 +89,31 @@ test('cancel processing and recover; unsupported sharing has download fallback',
  await page.getByRole('button',{name:'Share to WhatsApp',exact:true}).click();await expect(page.getByText(/File sharing is unavailable/)).toBeVisible();
  expect((await download(page)).filename).toBe('fallback-hd.jpg');
 });
+test('worker decode failure retries the native image loader at maximum quality',async({page})=>{
+ await page.addInitScript(()=>{
+  class FailingWorker {
+    onmessage:((event:{data:{error:string}})=>void)|null=null;
+    postMessage(){queueMicrotask(()=>this.onmessage?.({data:{error:'The source image could not be decoded.'}}))}
+    terminate(){}
+  }
+  Object.defineProperty(window,'Worker',{value:FailingWorker});
+ });
+ await page.goto('/');
+ const b64=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=3000;c.height=2000;const ctx=c.getContext('2d')!;ctx.fillStyle='#3473a6';ctx.fillRect(0,0,3000,2000);return c.toDataURL('image/jpeg',.95).split(',')[1]});
+ await page.getByLabel('Select media files').setInputFiles({name:'camera.jpg',mimeType:'image/jpeg',buffer:Buffer.from(b64,'base64')});
+ await page.getByText('Maximum quality',{exact:true}).click();
+ await page.getByRole('button',{name:'Optimize photos',exact:true}).click();
+ await expect(page.getByText('2560 × 1707 · JPEG')).toBeVisible();
+ expect((await download(page)).data.subarray(0,3).toString('hex')).toBe('ffd8ff');
+});
+test('native fallback honors EXIF when worker cannot start',async({page})=>{
+ await page.addInitScript(()=>{Object.defineProperty(window,'Worker',{value:class{constructor(){throw new DOMException('Worker unavailable','SecurityError')}}})});
+ await page.goto('/');
+ const b64=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=300;c.height=200;return c.toDataURL('image/jpeg').split(',')[1]});
+ const jpeg=Buffer.from(b64,'base64');
+ const exif=Buffer.from('ffe1002245786966000049492a0008000000010012010300010000000600000000000000','hex');
+ const oriented=Buffer.concat([jpeg.subarray(0,2),exif,jpeg.subarray(2)]);
+ await page.getByLabel('Select media files').setInputFiles({name:'rotated.jpg',mimeType:'image/jpeg',buffer:oriented});
+ await page.getByRole('button',{name:'Optimize photos',exact:true}).click();
+ await expect(page.getByText('200 × 300 · JPEG')).toBeVisible();
+});

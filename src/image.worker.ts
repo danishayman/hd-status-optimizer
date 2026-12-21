@@ -4,7 +4,7 @@ self.onmessage=async (event:MessageEvent<{file:File;edge:number;quality:number}>
   try {
     const {file,edge,quality}=event.data;
     bitmap=await createImageBitmap(file,{imageOrientation:'from-image'});
-    if(bitmap.width*bitmap.height>100_000_000) throw Error('This image is too large for browser memory. Try a smaller copy.');
+    if(bitmap.width*bitmap.height>100_000_000) {self.postMessage({error:'This image is too large for browser memory. Try a smaller copy.',code:'too-large'});return;}
     const {width,height}=fit(bitmap.width,bitmap.height,edge);
     const canvas=new OffscreenCanvas(width,height);
     const ctx=canvas.getContext('2d',{alpha:false});
