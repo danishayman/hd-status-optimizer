@@ -17,23 +17,23 @@ export async function optimizeVideo(source:File,options:VideoOptions,photo:boole
     const base=location.origin+dir+(multi?'/mt':'/st');
     await engine.load({coreURL:base+'/ffmpeg-core.js',wasmURL:base+'/ffmpeg-core.wasm',...(multi?{workerURL:base+'/ffmpeg-core.worker.js'}:{})});
   }
-  async function run(){
+  let usedMulti=false;
+  async function run(preferMulti:boolean){
     check();onProgress(0,'Loading video engine…');
-    let multi=options.threads&&crossOriginIsolated&&typeof SharedArrayBuffer!=='undefined';
+    let multi=preferMulti&&crossOriginIsolated&&typeof SharedArrayBuffer!=='undefined';
     try{await load(multi)}catch(e){
       check();engine?.terminate();if(!multi)throw e;
       onProgress(0,'Switching to compatible engine…');multi=false;await load(false);
     }
-    check();const ff=engine!;
+    usedMulti=multi;check();const ff=engine!;
     const file=photo?(await optimizeImage(source,'max',signal,Math.round(options.resolution*16/9))).file:source;
     check();onProgress(0.04,'Reading media…');
     const input='input.'+(photo?'jpg':(source.name.split('.').pop()?.replace(/[^a-zA-Z0-9]/g,'')||'mp4').slice(0,8));
     await ff.writeFile(input,new Uint8Array(await file.arrayBuffer()));check();
     async function probe(name:string):Promise<Probe>{
-      const code=await ff.ffprobe(['-v','error','-show_streams','-show_format','-of','json',name,'-o','probe.json']);
-      if(code!==0)throw Error('Unreadable media. Try a standard MP4 or JPEG.');
-      const json=await ff.readFile('probe.json','utf8');await ff.deleteFile('probe.json');
-      return JSON.parse(String(json));
+      // This core can return -1 after ffprobe successfully writes its JSON.
+      await ff.ffprobe(['-v','error','-show_streams','-show_format','-of','json',name,'-o','probe.json'], 60_000);
+      try{const json=await ff.readFile('probe.json','utf8');await ff.deleteFile('probe.json');const parsed=JSON.parse(String(json)) as Probe;if(!parsed.streams?.length)throw Error('Missing streams');return parsed;}catch{throw Error('Unreadable media. Try a standard MP4 or JPEG.');}
     }
     const meta=await probe(input);
     if(!meta.streams?.some(s=>s.codec_type==='video'))throw Error('No video track found.');
@@ -63,8 +63,9 @@ export async function optimizeVideo(source:File,options:VideoOptions,photo:boole
     }
     onProgress(1,'Done');return results;
   }
-  try{return await run()}catch(e){
-    check();
-    throw e instanceof Error?e:Error(String(e));
-  }finally{signal.removeEventListener('abort',cancel);engine?.terminate()}
+  try{
+    try{return await run(options.threads)}catch(e){
+      check();if(!usedMulti)throw e;engine?.terminate();usedMulti=false;onProgress(0,'Retrying with compatible engine…');return await run(false);
+    }
+  }catch(e){check();throw e instanceof Error?e:Error(String(e))}finally{signal.removeEventListener('abort',cancel);engine?.terminate()}
 }

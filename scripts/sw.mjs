@@ -11,12 +11,12 @@ self.addEventListener('activate',event=>event.waitUntil((async()=>{for(const key
 self.addEventListener('fetch',event=>{
  const req=event.request,url=new URL(req.url);
  if(req.method!=='GET'||url.origin!==self.location.origin||req.headers.has('range'))return;
- if(req.mode==='navigate'){event.respondWith(fetch(req).catch(()=>caches.open(SHELL).then(c=>c.match('/index.html'))));return;}
+ if(req.mode==='navigate'){event.respondWith(fetch(req).catch(()=>caches.open(SHELL).then(c=>c.match('/index.html',{ignoreVary:true}))));return;}
  const engine=url.pathname.startsWith('/engine/0.12.10/');
  if(!engine&&!ASSETS.includes(url.pathname))return;
  event.respondWith((async()=>{
   const cache=await caches.open(engine?ENGINE:SHELL);
-  const cached=await cache.match(req); if(cached)return cached;
+  const cached=await cache.match(url.pathname,{ignoreVary:true}); if(cached)return cached;
   const response=await fetch(req);
   if(response.ok){try{await cache.put(req,response.clone())}catch{}}
   return response;
